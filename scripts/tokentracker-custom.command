@@ -119,9 +119,11 @@ if ! npm run dashboard:build >/tmp/tt-custom-dashboard-build.log 2>&1; then
 fi
 echo "✅ dashboard 构建完成。"
 
-# 3. 原子重启本地 serve（先停旧实例——包括官方 app 的内嵌 server）
+# 3. 原子重启本地 serve（先停官方 app——其内嵌 server 会抢占 :7680 并覆盖本地源码数据）
 echo ""
-echo "🛑 正在停止已在运行的 tracker serve..."
+echo "🛑 正在停止官方 TokenTracker.app 与旧实例..."
+pkill -TERM -f "/Applications/TokenTracker.app/Contents/MacOS/TokenTracker$" 2>/dev/null || true
+pkill -TERM -f "TokenTracker-Custom-Runtime.app/Contents/MacOS/TokenTracker$" 2>/dev/null || true
 pkill -TERM -f "bin/tracker.js serve" 2>/dev/null || true
 for _ in {1..40}; do
   pgrep -f "bin/tracker.js serve" >/dev/null 2>&1 || break
@@ -154,7 +156,35 @@ if ! curl -sf -o /dev/null "http://localhost:${SERVE_PORT}/"; then
 fi
 
 echo "✅ serve 已就绪（日志：${SERVE_LOG}）"
-open "http://localhost:${SERVE_PORT}/"
-echo "🌐 Dashboard 已在浏览器打开。"
+
+# 4. 打开原生壳（官方 app 的剥离副本：菜单栏图标 + 原生窗口保留，
+#    内嵌 server 已剥离 → ServerManager 走 externalProcess 分支复用我们的 serve）。
+#    壳缺失时自愈重建（官方 app 更新后重跑启动器即刷新壳底座）。
+RUNTIME_DIR="$HOME/Library/Caches/tokentracker-custom"
+RUNTIME_APP="$RUNTIME_DIR/TokenTracker-Custom-Runtime.app"
+OFFICIAL_APP="/Applications/TokenTracker.app"
+
+if [[ ! -d "$RUNTIME_APP" && -d "$OFFICIAL_APP" ]]; then
+  echo "🧩 首次运行：从官方 app 派生原生壳（剥离内嵌 server）..."
+  mkdir -p "$RUNTIME_DIR"
+  cp -R "$OFFICIAL_APP" "$RUNTIME_APP"
+  rm -rf "$RUNTIME_APP/Contents/Resources/EmbeddedServer" "$RUNTIME_APP/Contents/PlugIns"
+  plutil -replace CFBundleIdentifier -string "com.tokentracker.bar.custom" "$RUNTIME_APP/Contents/Info.plist"
+  plutil -replace CFBundleDisplayName -string "TokenTracker Custom" "$RUNTIME_APP/Contents/Info.plist"
+  plutil -replace CFBundleName -string "TokenTracker Custom" "$RUNTIME_APP/Contents/Info.plist"
+  codesign --force --timestamp=none --sign - \
+    --entitlements "$REPO_DIR/TokenTrackerBar/TokenTrackerBar/TokenTrackerBar.entitlements" \
+    "$RUNTIME_APP" >/dev/null 2>&1 || true
+fi
+
+if [[ -d "$RUNTIME_APP" ]]; then
+  /usr/bin/open -n "$RUNTIME_APP"
+  echo "✅ TokenTracker Custom（原生壳，菜单栏图标 + 独立窗口）已启动，数据来自本地源码 server。"
+  echo "⚠️  壳内出现的更新提示请勿点击——那是官方发布包，会覆盖你的定制。"
+else
+  echo "⚠️  未找到官方 /Applications/TokenTracker.app，退化为浏览器打开。"
+  open "http://localhost:${SERVE_PORT}/"
+  echo "🌐 Dashboard 已在浏览器打开。"
+fi
 echo "✅ 启动完成！（可直接关闭此终端窗口）"
 sleep 1
